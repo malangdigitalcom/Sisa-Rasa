@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
+  ChefHat,
   ChevronDown,
   ChevronUp,
   Copy,
+  Eye,
   Flame,
   RotateCcw,
   ShoppingBasket,
@@ -33,6 +35,7 @@ const CAMERA_BUTTONS: { id: CameraPreset; label: string }[] = [
   { id: 'fridge', label: 'Kulkas' },
   { id: 'prep', label: 'Talenan' },
   { id: 'stove', label: 'Kompor' },
+  { id: 'serve', label: 'Hasil' },
 ];
 
 export default function App() {
@@ -54,6 +57,7 @@ export default function App() {
   const [copied, setCopied] = useState<boolean>(false);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const [activeCookedRecipe, setActiveCookedRecipe] = useState<ScoredRecipe | null>(null);
   const [cookingState, setCookingState] = useState<{
     active: boolean;
     done: boolean;
@@ -98,12 +102,16 @@ export default function App() {
       onFridgeStateChange: (open) => setFridgeOpen(open),
       onHoverChange: (info) => setHoverInfo(info),
       onCookingProgress: (progress, active, recipeName) => {
+        const done = !active && progress >= 1;
         setCookingState({
           active,
-          done: !active && progress >= 1,
+          done,
           progress,
           recipeName,
         });
+        if (done) {
+          setCameraPreset('serve');
+        }
       },
       onStoveClick: () => {
         setCameraPreset('stove');
@@ -177,8 +185,10 @@ export default function App() {
     setMaxDuration('semua');
     setCheckedShopping({});
     setNotice(null);
+    setActiveCookedRecipe(null);
     setCookingState({ active: false, done: false, progress: 0, recipeName: null });
     sceneRef.current?.stopCooking();
+    sceneRef.current?.clearPlatedDish();
     sceneRef.current?.setFridgeOpen(false);
     handleCameraChange('overview');
     setActiveTab('pantry');
@@ -195,9 +205,24 @@ export default function App() {
   };
 
   const handleCookRecipe = (recipe: ScoredRecipe) => {
+    setActiveCookedRecipe(recipe);
     setCameraPreset('stove');
     setDockCollapsed(false);
     sceneRef.current?.startCooking(recipe);
+  };
+
+  const handlePreviewDish = (recipe: ScoredRecipe) => {
+    setActiveCookedRecipe(recipe);
+    setCameraPreset('serve');
+    setDockCollapsed(false);
+    sceneRef.current?.previewDishResult(recipe);
+  };
+
+  const handleClearPlated = () => {
+    setActiveCookedRecipe(null);
+    setCookingState({ active: false, done: false, progress: 0, recipeName: null });
+    sceneRef.current?.clearPlatedDish();
+    handleCameraChange('overview');
   };
 
   const handleCopyShopping = async () => {
@@ -215,7 +240,7 @@ export default function App() {
   };
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#181614] text-stone-100">
+    <div className="relative w-full h-[100dvh] overflow-hidden bg-[#181614] text-stone-100">
       {/* Dedicated WebGL Mount */}
       <div ref={mountRef} className="fixed inset-0 z-0" />
 
@@ -233,33 +258,69 @@ export default function App() {
         </div>
       )}
 
-      {/* Top HUD Bar (3 clean zones: Brand left, Camera nav center-right, Actions right) */}
-      <header className="pointer-events-none fixed inset-x-0 top-0 z-10 flex flex-wrap items-center justify-between gap-4 px-4 py-3 sm:px-6">
-        <div className="pointer-events-auto rounded-xl border border-stone-700/70 bg-[#211D1A]/95 px-4 py-2.5 shadow-lg">
-          <div className="flex items-baseline gap-3">
-            <h1 className="font-display text-lg font-bold tracking-tight text-stone-50 whitespace-nowrap">
-              SisaRasa
-            </h1>
-            <span className="text-xs text-stone-400 tabular-nums whitespace-nowrap">
-              {selectedIngredients.length} bahan terpilih · {resepTerpilih.length} menu cocok
-            </span>
+      {/* Responsive Top HUD Bar */}
+      <header className="pointer-events-none fixed inset-x-0 top-0 z-10 flex flex-col gap-2 px-3 pt-[max(0.65rem,env(safe-area-inset-top))] sm:px-5 lg:flex-row lg:items-center lg:justify-between lg:gap-4 lg:py-3">
+        {/* Row 1 on mobile/tablet: Brand left + Quick Actions right */}
+        <div className="flex items-center justify-between gap-2 w-full lg:w-auto">
+          <div className="pointer-events-auto min-w-0 rounded-xl border border-stone-700/70 bg-[#211D1A]/95 px-3 py-2 sm:px-4 sm:py-2.5 shadow-lg">
+            <div className="flex items-baseline gap-2.5 min-w-0">
+              <h1 className="font-display text-base sm:text-lg font-bold tracking-tight text-stone-50 whitespace-nowrap shrink-0">
+                SisaRasa
+              </h1>
+              <span className="truncate text-[11px] sm:text-xs text-stone-400 tabular-nums">
+                {selectedIngredients.length} bahan · {resepTerpilih.length} menu
+              </span>
+            </div>
+          </div>
+
+          {/* Mobile/Tablet inline actions (kept on same row as brand) */}
+          <div className="pointer-events-auto flex lg:hidden items-center gap-1 rounded-xl border border-stone-700/70 bg-[#211D1A]/95 p-1 shadow-lg shrink-0">
+            <button
+              type="button"
+              onClick={handleFridgeToggle}
+              className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                fridgeOpen
+                  ? 'bg-amber-600 text-white'
+                  : 'text-stone-200 hover:bg-stone-800'
+              }`}
+            >
+              {fridgeOpen ? 'Tutup' : 'Kulkas'}
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleMute}
+              title={muted ? 'Nyalakan suara dapur' : 'Bisukan suara dapur'}
+              aria-label={muted ? 'Nyalakan suara' : 'Bisukan suara'}
+              className="rounded-lg p-1.5 text-stone-300 hover:bg-stone-800 hover:text-white transition-colors"
+            >
+              {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={handleReset}
+              title="Reset bahan"
+              aria-label="Reset bahan"
+              className="rounded-lg p-1.5 text-stone-300 hover:bg-stone-800 hover:text-white transition-colors"
+            >
+              <RotateCcw className="h-4 w-4" />
+            </button>
           </div>
         </div>
 
-        <div className="pointer-events-auto flex flex-wrap items-center gap-2">
-          {/* Camera presets */}
+        {/* Camera presets + Desktop Actions */}
+        <div className="flex items-center justify-between gap-2 w-full lg:w-auto">
           <div
-            className="flex items-center gap-1 rounded-xl border border-stone-700/70 bg-[#211D1A]/95 p-1 shadow-lg"
+            className="pointer-events-auto no-scrollbar flex w-full lg:w-auto items-center justify-between sm:justify-start gap-1 overflow-x-auto rounded-xl border border-stone-700/70 bg-[#211D1A]/95 p-1 shadow-lg"
             role="group"
             aria-label="Sudut kamera dapur"
           >
-            <Camera className="ml-2 mr-1 h-3.5 w-3.5 text-stone-400 shrink-0" />
+            <Camera className="ml-1.5 mr-0.5 hidden sm:block h-3.5 w-3.5 text-stone-400 shrink-0" />
             {CAMERA_BUTTONS.map((btn) => (
               <button
                 key={btn.id}
                 type="button"
                 onClick={() => handleCameraChange(btn.id)}
-                className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`flex-1 sm:flex-none rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   cameraPreset === btn.id
                     ? 'bg-emerald-600 text-white'
                     : 'text-stone-300 hover:bg-stone-800 hover:text-white'
@@ -270,8 +331,8 @@ export default function App() {
             ))}
           </div>
 
-          {/* Fridge quick toggle + Audio + Reset */}
-          <div className="flex items-center gap-1.5 rounded-xl border border-stone-700/70 bg-[#211D1A]/95 p-1 shadow-lg">
+          {/* Desktop Fridge quick toggle + Audio + Reset */}
+          <div className="pointer-events-auto hidden lg:flex items-center gap-1.5 rounded-xl border border-stone-700/70 bg-[#211D1A]/95 p-1 shadow-lg shrink-0">
             <button
               type="button"
               onClick={handleFridgeToggle}
@@ -320,29 +381,71 @@ export default function App() {
       )}
 
       {/* Collapsible Bottom Control Dock */}
-      <div className="pointer-events-none fixed inset-x-0 bottom-4 z-10 flex flex-col items-center px-3">
-        {/* Live Cooking Banner directly above dock */}
+      <div className="pointer-events-none fixed inset-x-0 bottom-[max(0.65rem,env(safe-area-inset-bottom))] z-10 flex flex-col items-center px-2.5 sm:px-4">
+        {/* Live Cooking or Finished Dish Result Banner above dock */}
         {(cookingState.active || cookingState.done) && (
-          <div className="pointer-events-auto mb-2 w-full max-w-[900px] rounded-xl border border-amber-500/40 bg-[#231E18]/95 px-4 py-2.5 shadow-lg">
-            <div className="flex items-center justify-between gap-4">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <Flame className="h-4 w-4 text-amber-400 shrink-0" />
-                <p className="truncate text-xs font-medium text-stone-100">
-                  {cookingState.done
-                    ? `Matang! ${cookingState.recipeName} siap disajikan.`
-                    : `Sedang menumis ${cookingState.recipeName}...`}
-                </p>
+          <div
+            className={`pointer-events-auto mb-2 w-full max-w-[920px] rounded-xl border px-3.5 py-2.5 sm:px-4 sm:py-3 shadow-lg ${
+              cookingState.done
+                ? 'border-emerald-500/45 bg-[#1D241F]/95'
+                : 'border-amber-500/40 bg-[#231E18]/95'
+            }`}
+          >
+            {cookingState.active ? (
+              <>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Flame className="h-4 w-4 text-amber-400 shrink-0" />
+                    <p className="truncate text-xs font-medium text-stone-100">
+                      Menumis {cookingState.recipeName}...
+                    </p>
+                  </div>
+                  <span className="text-xs font-semibold text-amber-300 tabular-nums shrink-0">
+                    {Math.round(cookingState.progress * 100)}%
+                  </span>
+                </div>
+                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-stone-800">
+                  <div
+                    className="h-full bg-amber-500 transition-[width] duration-150"
+                    style={{ width: `${Math.round(cookingState.progress * 100)}%` }}
+                  />
+                </div>
+              </>
+            ) : (
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <ChefHat className="mt-0.5 h-4 w-4 text-emerald-400 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-stone-100">
+                      Hasil Saji: {cookingState.recipeName}
+                    </p>
+                    {activeCookedRecipe && (
+                      <p className="mt-0.5 text-[11px] text-stone-300 tabular-nums">
+                        {activeCookedRecipe.cocok.length} bahan terselamatkan · {activeCookedRecipe.durasi} mnt · Disajikan di nampan
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {activeCookedRecipe && (
+                    <button
+                      type="button"
+                      onClick={() => handleCookRecipe(activeCookedRecipe)}
+                      className="flex-1 sm:flex-none rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-500 transition-colors whitespace-nowrap"
+                    >
+                      Ulangi Masak
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleClearPlated}
+                    className="flex-1 sm:flex-none rounded-lg border border-stone-600 bg-stone-800 px-3 py-1.5 text-xs font-medium text-stone-200 hover:bg-stone-700 transition-colors whitespace-nowrap"
+                  >
+                    Bersihkan Piring
+                  </button>
+                </div>
               </div>
-              <span className="text-xs font-semibold text-amber-300 tabular-nums shrink-0">
-                {Math.round(cookingState.progress * 100)}%
-              </span>
-            </div>
-            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-stone-800">
-              <div
-                className="h-full bg-amber-500 transition-[width] duration-150"
-                style={{ width: `${Math.round(cookingState.progress * 100)}%` }}
-              />
-            </div>
+            )}
           </div>
         )}
 
@@ -350,74 +453,76 @@ export default function App() {
         <button
           type="button"
           onClick={() => setDockCollapsed((prev) => !prev)}
-          className="pointer-events-auto mb-1.5 inline-flex items-center gap-1.5 rounded-t-lg rounded-b-md border border-stone-700/80 bg-[#211D1A]/95 px-3.5 py-1 text-xs font-medium text-stone-200 hover:bg-stone-800 transition-colors shadow"
+          className="pointer-events-auto mb-1.5 inline-flex items-center gap-1.5 rounded-t-lg rounded-b-md border border-stone-700/80 bg-[#211D1A]/95 px-3.5 py-1.5 sm:py-1 text-xs font-medium text-stone-200 hover:bg-stone-800 transition-colors shadow"
         >
           {dockCollapsed ? (
             <>
               <ChevronUp className="h-3.5 w-3.5" />
-              <span>Buka Panel Dapur (H)</span>
+              <span>Buka Panel Dapur</span>
             </>
           ) : (
             <>
               <ChevronDown className="h-3.5 w-3.5" />
-              <span>Sembunyikan Panel (H)</span>
+              <span>Sembunyikan Panel</span>
             </>
           )}
         </button>
 
         {/* Main Bottom Dock */}
         <section
-          className={`pointer-events-auto w-full max-w-[900px] rounded-2xl border border-stone-700/80 bg-[#211D1A]/95 shadow-2xl transition-transform duration-200 ${
+          className={`pointer-events-auto w-full max-w-[920px] rounded-2xl border border-stone-700/80 bg-[#211D1A]/95 shadow-2xl transition-transform duration-200 ${
             dockCollapsed ? 'translate-y-[120%] pointer-events-none hidden' : 'translate-y-0'
           }`}
         >
           {/* Dock Tabs & Quick Summary */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-800 px-4 py-2.5">
-            <div className="flex items-center gap-1 rounded-lg bg-stone-900/90 p-1">
+          <div className="flex items-center justify-between gap-2 border-b border-stone-800 px-3 py-2 sm:px-4 sm:py-2.5">
+            <div className="no-scrollbar flex w-full lg:w-auto items-center gap-1 overflow-x-auto rounded-lg bg-stone-900/90 p-1">
               <button
                 type="button"
                 onClick={() => setActiveTab('pantry')}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`flex-1 sm:flex-none rounded-md px-2.5 sm:px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === 'pantry'
                     ? 'bg-stone-800 text-white'
                     : 'text-stone-400 hover:text-stone-200'
                 }`}
               >
-                Bahan Kulkas ({selectedIngredients.length})
+                <span className="sm:hidden">Bahan ({selectedIngredients.length})</span>
+                <span className="hidden sm:inline">Bahan Kulkas ({selectedIngredients.length})</span>
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('recipes')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-md px-2.5 sm:px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === 'recipes'
                     ? 'bg-stone-800 text-white'
                     : 'text-stone-400 hover:text-stone-200'
                 }`}
               >
-                <UtensilsCrossed className="h-3.5 w-3.5" />
-                <span>Menu Cepat ({resepTerpilih.length})</span>
+                <UtensilsCrossed className="h-3.5 w-3.5 shrink-0" />
+                <span className="sm:hidden">Menu ({resepTerpilih.length})</span>
+                <span className="hidden sm:inline">Menu Cepat ({resepTerpilih.length})</span>
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('shopping')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-md px-2.5 sm:px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   activeTab === 'shopping'
                     ? 'bg-stone-800 text-white'
                     : 'text-stone-400 hover:text-stone-200'
                 }`}
               >
-                <ShoppingBasket className="h-3.5 w-3.5" />
+                <ShoppingBasket className="h-3.5 w-3.5 shrink-0" />
                 <span>Belanja ({belanjaGabungan.length})</span>
               </button>
             </div>
 
-            <div className="flex items-center gap-2 text-xs text-stone-400">
+            <div className="hidden lg:flex items-center gap-2 text-xs text-stone-400 whitespace-nowrap shrink-0">
               <span>Klik kulkas atau bahan 3D langsung di layar</span>
             </div>
           </div>
 
           {/* Dock Body */}
-          <div className="dock-scroll max-h-[245px] overflow-y-auto p-4">
+          <div className="dock-scroll max-h-[34dvh] sm:max-h-[260px] overflow-y-auto p-3 sm:p-4">
             {notice && (
               <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-950/50 px-3 py-2 text-xs text-amber-200">
                 {notice}
@@ -425,7 +530,7 @@ export default function App() {
             )}
 
             {activeTab === 'pantry' && (
-              <div className="grid gap-4 md:grid-cols-[1.35fr_1fr]">
+              <div className="grid gap-3 sm:gap-4 md:grid-cols-[1.35fr_1fr]">
                 <div>
                   <p className="mb-2 text-xs font-medium text-stone-300">
                     Klik bahan di dapur 3D atau pilih cepat di sini:
@@ -506,7 +611,7 @@ export default function App() {
                       <span className="mx-2 text-stone-600">·</span>
                       Perlu beli <strong className="text-amber-300">{belanjaGabungan.length}</strong> pelengkap tambahan
                     </p>
-                    <div className="grid gap-3 md:grid-cols-3">
+                    <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
                       {resepTerpilih.map((item, idx) => (
                         <article
                           key={item.id}
@@ -534,14 +639,24 @@ export default function App() {
                               {item.langkah}
                             </p>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handleCookRecipe(item)}
-                            className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 transition-colors"
-                          >
-                            <Flame className="h-3.5 w-3.5" />
-                            <span>Masak di Wajan</span>
-                          </button>
+                          <div className="mt-3 flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleCookRecipe(item)}
+                              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 transition-colors whitespace-nowrap"
+                            >
+                              <Flame className="h-3.5 w-3.5" />
+                              <span>Masak</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handlePreviewDish(item)}
+                              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-stone-600 bg-stone-800 px-3 py-1.5 text-xs font-medium text-stone-200 hover:bg-stone-700 transition-colors whitespace-nowrap"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                              <span>Lihat Hasil</span>
+                            </button>
+                          </div>
                         </article>
                       ))}
                     </div>

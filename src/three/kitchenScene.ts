@@ -11,8 +11,9 @@ import {
   createWoodGrainTexture,
 } from './proceduralTextures';
 import { createIngredientModel } from './ingredientModels';
+import { createPlatedDishModel } from './dishModels';
 
-export type CameraPreset = 'overview' | 'fridge' | 'prep' | 'stove';
+export type CameraPreset = 'overview' | 'fridge' | 'prep' | 'stove' | 'serve';
 
 export interface HoverInfo {
   id: string;
@@ -51,6 +52,10 @@ const CAMERA_PRESETS: Record<CameraPreset, CameraTarget> = {
   stove: {
     pos: new THREE.Vector3(1.68, 1.88, 1.15),
     look: new THREE.Vector3(1.58, 1.02, -1.15),
+  },
+  serve: {
+    pos: new THREE.Vector3(0.88, 1.56, -0.08),
+    look: new THREE.Vector3(0.86, 0.96, -1.04),
   },
 };
 
@@ -129,7 +134,15 @@ export class KitchenSceneController {
   private isCooking = false;
   private cookingElapsed = 0;
   private readonly cookingDuration = 5.6;
+  private activeRecipe: Recipe | null = null;
   private activeRecipeName: string | null = null;
+
+  // Serving tray & plated dish result
+  private servingAnchor!: THREE.Group;
+  private serveSpotLight!: THREE.PointLight;
+  private platedDishGroup: THREE.Group | null = null;
+  private platedScale = 0;
+  private hasPlatedDish = false;
   private texturesToDispose: THREE.Texture[] = [];
 
   constructor(container: HTMLElement, callbacks: KitchenSceneCallbacks) {
@@ -161,6 +174,7 @@ export class KitchenSceneController {
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -174,7 +188,9 @@ export class KitchenSceneController {
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
-    this.camera = new THREE.PerspectiveCamera(44, width / height, 0.1, 60);
+    const aspect = width / Math.max(height, 1);
+    const initialFov = aspect < 1 ? Math.min(68, 44 + (1 - aspect) * 38) : 44;
+    this.camera = new THREE.PerspectiveCamera(initialFov, aspect, 0.1, 60);
     this.camera.position.copy(CAMERA_PRESETS.overview.pos);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -483,6 +499,39 @@ export class KitchenSceneController {
     hoodGroup.add(hoodChimney);
     hoodGroup.position.set(1.66, 2.38, -1.24);
     this.scene.add(hoodGroup);
+
+    // Wooden Serving Tray between cutting board and stove for finished dish results
+    const trayGroup = new THREE.Group();
+    trayGroup.position.set(0.86, 0.906, -1.04);
+
+    const trayBase = new THREE.Mesh(
+      new THREE.BoxGeometry(0.4, 0.016, 0.34),
+      new THREE.MeshStandardMaterial({ map: woodTex, roughness: 0.42 }),
+    );
+    trayBase.position.y = 0.008;
+    trayBase.castShadow = true;
+    trayBase.receiveShadow = true;
+    trayGroup.add(trayBase);
+
+    // Subtle raised tray handles
+    [-0.19, 0.19].forEach((tx) => {
+      const rim = new THREE.Mesh(
+        new THREE.BoxGeometry(0.018, 0.028, 0.34),
+        new THREE.MeshStandardMaterial({ map: darkWoodTex, roughness: 0.5 }),
+      );
+      rim.position.set(tx, 0.014, 0);
+      trayGroup.add(rim);
+    });
+
+    this.servingAnchor = new THREE.Group();
+    this.servingAnchor.position.set(0, 0.016, 0);
+    trayGroup.add(this.servingAnchor);
+
+    this.serveSpotLight = new THREE.PointLight(0xffe7c2, 0, 1.8, 2);
+    this.serveSpotLight.position.set(0, 0.55, 0.15);
+    trayGroup.add(this.serveSpotLight);
+
+    this.scene.add(trayGroup);
   }
 
   private buildRefrigerator() {
@@ -889,9 +938,66 @@ export class KitchenSceneController {
     }
   }
 
+  private disposeDishGroup(group: THREE.Group) {
+    group.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const m = obj as THREE.Mesh;
+        m.geometry.dispose();
+        if (Array.isArray(m.material)) {
+          m.material.forEach((mat) => mat.dispose());
+        } else {
+          m.material.dispose();
+        }
+      }
+    });
+  }
+
+  public showPlatedDish(recipe: Recipe, focusCamera = true) {
+    this.clearPlatedDish();
+    const dish = createPlatedDishModel(recipe.id);
+    dish.scale.setScalar(0.05);
+    this.servingAnchor.add(dish);
+    this.platedDishGroup = dish;
+    this.platedScale = 0.05;
+    this.hasPlatedDish = true;
+
+    // Clear raw morsels from wok after plating
+    while (this.cookingContentGroup.children.length > 0) {
+      const child = this.cookingContentGroup.children[0];
+      this.cookingContentGroup.remove(child);
+    }
+    this.wokMorsels = [];
+
+    if (focusCamera) {
+      this.setCameraPreset('serve');
+    }
+  }
+
+  public previewDishResult(recipe: Recipe) {
+    this.stopCooking();
+    this.activeRecipe = recipe;
+    this.activeRecipeName = recipe.nama;
+    this.showPlatedDish(recipe, true);
+    kitchenAudio.playDishReady();
+    this.callbacks.onCookingProgress(1, false, recipe.nama);
+  }
+
+  public clearPlatedDish() {
+    if (this.platedDishGroup) {
+      this.servingAnchor.remove(this.platedDishGroup);
+      this.disposeDishGroup(this.platedDishGroup);
+      this.platedDishGroup = null;
+    }
+    this.hasPlatedDish = false;
+    this.platedScale = 0;
+    this.serveSpotLight.intensity = 0;
+  }
+
   public startCooking(recipe: Recipe) {
+    this.clearPlatedDish();
     this.isCooking = true;
     this.cookingElapsed = 0;
+    this.activeRecipe = recipe;
     this.activeRecipeName = recipe.nama;
 
     this.flameGroup.visible = true;
@@ -955,7 +1061,8 @@ export class KitchenSceneController {
     const onPointerUp = (e: PointerEvent) => {
       const dx = e.clientX - this.pointerDownPos.x;
       const dy = e.clientY - this.pointerDownPos.y;
-      if (dx * dx + dy * dy > 36) return; // dragged, not clicked
+      const maxDistSq = e.pointerType === 'touch' ? 100 : 36;
+      if (dx * dx + dy * dy > maxDistSq) return; // dragged, not clicked
 
       const rect = dom.getBoundingClientRect();
       _mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -980,6 +1087,7 @@ export class KitchenSceneController {
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
       const now = performance.now();
       if (now - this.lastHoverCheck < 45) return;
       this.lastHoverCheck = now;
@@ -1010,7 +1118,9 @@ export class KitchenSceneController {
       if (this.disposed) return;
       const w = this.container.clientWidth || window.innerWidth;
       const h = this.container.clientHeight || window.innerHeight;
-      this.camera.aspect = w / h;
+      const aspect = w / Math.max(h, 1);
+      this.camera.fov = aspect < 1 ? Math.min(68, 44 + (1 - aspect) * 38) : 44;
+      this.camera.aspect = aspect;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
     };
@@ -1030,21 +1140,21 @@ export class KitchenSceneController {
 
   private cleanupListeners: () => void = () => {};
 
-  private spawnSteam() {
+  private spawnSteam(originX = 1.41, originY = 1.04, originZ = -1.2, spread = 0.18) {
     const p = this.steamParticles.find((s) => !s.active);
     if (!p) return;
     p.active = true;
     p.age = 0;
     p.maxAge = 1.1 + Math.random() * 0.6;
-    p.vx = (Math.random() - 0.5) * 0.08;
-    p.vy = 0.28 + Math.random() * 0.14;
-    p.vz = (Math.random() - 0.5) * 0.08;
+    p.vx = (Math.random() - 0.5) * 0.06;
+    p.vy = 0.25 + Math.random() * 0.12;
+    p.vz = (Math.random() - 0.5) * 0.06;
     p.mesh.position.set(
-      1.41 + (Math.random() - 0.5) * 0.18,
-      1.04,
-      -1.2 + (Math.random() - 0.5) * 0.18,
+      originX + (Math.random() - 0.5) * spread,
+      originY,
+      originZ + (Math.random() - 0.5) * spread,
     );
-    p.mesh.scale.setScalar(0.5);
+    p.mesh.scale.setScalar(0.45);
     p.mesh.visible = true;
   }
 
@@ -1138,7 +1248,7 @@ export class KitchenSceneController {
         this.steamSpawnAcc += dt;
         if (this.steamSpawnAcc > 0.14) {
           this.steamSpawnAcc = 0;
-          this.spawnSteam();
+          this.spawnSteam(1.41, 1.04, -1.2, 0.18);
         }
 
         if (progress >= 1) {
@@ -1147,7 +1257,25 @@ export class KitchenSceneController {
           this.stoveLight.intensity = 0;
           this.wajanGroup.rotation.z = 0;
           kitchenAudio.playDishReady();
+          if (this.activeRecipe) {
+            this.showPlatedDish(this.activeRecipe, true);
+          }
           this.callbacks.onCookingProgress(1, false, this.activeRecipeName);
+        }
+      }
+
+      // 4b. Plated dish presentation pop-in & aromatic steam
+      if (this.hasPlatedDish && this.platedDishGroup) {
+        this.platedScale = THREE.MathUtils.damp(this.platedScale, 1.0, 8.5, dt);
+        this.platedDishGroup.scale.setScalar(this.platedScale);
+        this.serveSpotLight.intensity = THREE.MathUtils.damp(this.serveSpotLight.intensity, 1.4, 6, dt);
+
+        if (!this.isCooking) {
+          this.steamSpawnAcc += dt;
+          if (this.steamSpawnAcc > 0.34) {
+            this.steamSpawnAcc = 0;
+            this.spawnSteam(0.86, 0.99, -1.04, 0.12);
+          }
         }
       }
 
